@@ -1,6 +1,6 @@
 // Bump CACHE when you change any app file so phones pick up the update.
-var CACHE = 'family-budget-v3';
-var ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
+var CACHE = 'family-budget-v4';
+var ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'forecast.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png'];
 
 self.addEventListener('install', function (e) {

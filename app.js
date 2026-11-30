@@ -40,7 +40,7 @@ var S = {
   tx: [], cats: [], settings: {},
   tab: 'overview', period: 'monthly',
   q: '', month: 'all', cat: 'all', rev: 'all', shown: 50,
-  cmp: null, busy: false, offline: false, syncedAt: null, error: ''
+  cmp: null, cal: null, busy: false, offline: false, syncedAt: null, error: ''
 };
 var ERR = {
   not_configured: "The passcode isn't set on the server yet. In Apps Script, add a Script property APP_PASSCODE (10+ characters).",
@@ -136,7 +136,7 @@ function incomeMonthly() {
 }
 
 // ───────── rendering ─────────
-var TABS = [['overview', 'Overview'], ['transactions', 'Transactions'], ['compare', 'Compare'], ['categories', 'Categories'], ['plan', 'Plan']];
+var TABS = [['overview', 'Overview'], ['forecast', 'Forecast'], ['transactions', 'Transactions'], ['compare', 'Compare'], ['categories', 'Categories'], ['plan', 'Plan']];
 
 function render() {
   var app = $('#app');
@@ -174,7 +174,7 @@ function loginHTML() {
 
 function renderView() {
   var v = $('#view'); if (!v) return;
-  var fn = { overview: viewOverview, transactions: viewTransactions, compare: viewCompare, categories: viewCategories, plan: viewPlan }[S.tab];
+  var fn = { overview: viewOverview, forecast: viewForecast, transactions: viewTransactions, compare: viewCompare, categories: viewCategories, plan: viewPlan }[S.tab];
   v.innerHTML = S.busy && !S.tx.length ? '' : fn();
   applyDyn(v);
   if (S.tab === 'transactions') renderTxList();
@@ -209,6 +209,138 @@ function viewOverview() {
   });
   h += '</div><p class="muted small">Based on ' + ms.length + ' month' + (ms.length === 1 ? '' : 's') + ' (' + ymLabel(ms[0]) + (ms.length > 1 ? ' – ' + ymLabel(ms[ms.length - 1]) : '') + '), ' + S.tx.length + ' transactions. Categories marked “not in budget” (paychecks, transfers, loans…) are left out. A partial month lowers the average.</p>';
   return h;
+}
+
+
+// ───────── forecast: goal, budget, calendar ─────────
+var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+var MONTH_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function startOfToday() { var n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
+function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+function mealsGoal() {
+  var v = S.settings.MealsOutPerWeek;
+  if (v === undefined || v === '') v = lsGet('fb_meals');
+  v = parseInt(v, 10);
+  return isNaN(v) ? 2 : Math.max(0, Math.min(21, v));
+}
+function hiddenBills() {
+  var v = S.settings.HiddenBills;
+  if (v === undefined) v = lsGet('fb_hidden') || '';
+  return String(v).split('|').filter(Boolean);
+}
+function saveSetting(k, v, lsKey) {
+  S.settings[k] = v; lsSet(lsKey, String(v));
+  if (!S.offline) api('saveSettings', { settings: (function () { var o = {}; o[k] = v; return o; })() }).catch(function () {});
+}
+function nice(d) { return DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate(); }
+function compact(n) { return n >= 1000 ? '$' + (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : '$' + Math.round(n); }
+function billWhen(b) { return b.every ? 'every ' + b.every + ' days' : 'around the ' + ord(b.day); }
+function ord(n) { var s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+function allBills() { return FBForecast.detectRecurring(S.tx, hiddenBills()); }
+
+function viewForecast() {
+  if (!S.tx.length) return noData();
+  var F = window.FBForecast, m = catMap(), today = startOfToday();
+  var bills = allBills(), goal = mealsGoal();
+  var B = F.buildBudget(S.tx, bills, { today: today, mealsPerWeek: goal, incomeMonthly: incomeMonthly(), include: function (c) { return isIncluded(c, m); } });
+  var h = '';
+
+  // stale data warning
+  var last = F.isoToDate(B.last), age = Math.round((today - last) / 86400000);
+  if (age > 14) {
+    h += '<div class="card warn"><b>Your newest transaction is ' + esc(nice(last) + ', ' + last.getFullYear()) + ' (' + age + ' days ago).</b><br>' +
+      '<span class="small">Bills are projected from the pattern in your history, but spending levels come from old months. Import recent bank statements on the Transactions tab for a budget that reflects now.</span></div>';
+  }
+
+  // eating-out goal
+  var w = B.weekly, saveWk = Math.max(0, w.dining - B.goalWeekly);
+  h += '<div class="card"><h2>Eating-out goal</h2><div class="stepper"><button class="step" data-act="meals" data-d="-1" aria-label="Fewer">−</button>' +
+    '<div class="stepv"><b>' + goal + '</b><span class="small muted"> meals out per week</span></div>' +
+    '<button class="step" data-act="meals" data-d="1" aria-label="More">+</button></div>';
+  if (B.visitsPerWeek > 0) {
+    h += '<p class="small">Lately: about <b>' + B.visitsPerWeek.toFixed(1) + '</b> meals out a week, around ' + money(B.avgVisit) + ' each = <b>' + money(w.dining) + '/week</b>.<br>' +
+      'At ' + goal + ' a week: about <b>' + money(B.goalWeekly) + '/week</b>' +
+      (saveWk > 0 ? ' — saving roughly <b class="pos">' + money(saveWk) + '/week</b> (' + money(saveWk * 52 / 12) + '/month).' : '. You’re already at or under this goal.') + '</p>';
+  } else {
+    h += '<p class="small muted">No restaurant spending found yet.</p>';
+  }
+  h += '</div>';
+
+  // budget table
+  h += '<div class="card"><h2>Suggested budget</h2><div class="tscroll"><table class="bt"><thead><tr><th></th>';
+  B.rows.forEach(function (r) { h += '<th>' + r.weeks + ' wk<div class="small muted">to ' + MON[addDays(today, 7 * r.weeks - 1).getMonth()] + ' ' + addDays(today, 7 * r.weeks - 1).getDate() + '</div></th>'; });
+  h += '</tr></thead><tbody>';
+  function line(label, key, cls) {
+    h += '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + label + '</td>' + B.rows.map(function (r) { return '<td>' + money(r[key]) + '</td>'; }).join('') + '</tr>';
+  }
+  line('Bills due', 'bills'); line('Groceries', 'groceries'); line('Gas', 'gas'); line('Everything else', 'other'); line('Eating out', 'dining', 'goalrow');
+  line('Total', 'total', 'tot');
+  h += '<tr class="sav"><td>Saved vs. now</td>' + B.rows.map(function (r) { return '<td>' + (r.savings > 0.5 ? money(r.savings) : '—') + '</td>'; }).join('') + '</tr>';
+  if (B.rows[0].left !== null) {
+    h += '<tr><td>Income</td>' + B.rows.map(function (r) { return '<td>' + money(r.income) + '</td>'; }).join('') + '</tr>';
+    h += '<tr class="tot"><td>Left over</td>' + B.rows.map(function (r) { return '<td class="' + (r.left >= 0 ? 'pos' : 'neg') + '">' + money(r.left) + '</td>'; }).join('') + '</tr>';
+  }
+  h += '</tbody></table></div><p class="muted small">Bills come from the calendar below. Groceries, gas and everything else use your ' + B.weeksOfHistory.toFixed(0) + '-week average. Groceries are kept at your usual level — if you cook more, give them a little room.</p></div>';
+
+  // restaurants filed as "Other"
+  var cands = F.diningCandidates(S.tx);
+  if (cands.length) {
+    var n = cands.reduce(function (a, c) { return a + c.count; }, 0), amt = cands.reduce(function (a, c) { return a + c.total; }, 0);
+    h += '<div class="card"><h2>Restaurants filed as “Other”</h2><p class="small">These look like eating out, so they’re counted in the numbers above. Move them to <b>Dining &amp; Restaurants</b> so everything else in the app agrees.</p>';
+    cands.slice(0, 6).forEach(function (c) { h += '<div class="row"><div class="main">' + esc(c.label) + '</div><div class="sub">' + c.count + '×</div><div class="amt">' + money(c.total) + '</div></div>'; });
+    if (cands.length > 6) h += '<p class="muted small">…and ' + (cands.length - 6) + ' more places.</p>';
+    h += '<button class="btn" data-act="movedining">Move all ' + n + ' (' + money(amt) + ') to Dining</button></div>';
+  }
+
+  // calendar
+  h += calendarHTML(bills, today);
+
+  // upcoming list
+  var up = F.projectBills(bills, today, addDays(today, 28)), upTotal = up.reduce(function (a, x) { return a + x.bill.amount; }, 0);
+  h += '<div class="card"><h2>Next 4 weeks: ' + money(upTotal) + ' in bills</h2>';
+  if (!up.length) h += '<p class="muted small">No recurring bills found.</p>';
+  up.forEach(function (x) {
+    h += '<div class="row"><div class="main"><div class="name">' + esc(x.bill.label) + '</div><div class="sub">' + esc(nice(x.date)) + ' · ' + esc(x.bill.category) + '</div></div><div class="amt">' + (x.bill.variable ? '~' : '') + money(x.bill.amount) + '</div></div>';
+  });
+  h += '</div>';
+
+  // detected bills
+  h += '<div class="card"><h2>Recurring bills I found (' + bills.length + ')</h2><p class="muted small">Charges that repeat about monthly. Remove anything that isn’t really a bill.</p>';
+  bills.forEach(function (b) {
+    h += '<div class="row"><div class="main"><div class="name">' + esc(b.label) + '</div><div class="sub">' + esc(billWhen(b)) + ' · ' + esc(b.category) +
+      (b.assumed ? ' · seen once, assumed monthly' : b.variable ? ' · varies ' + money(b.min) + '–' + money(b.max) : '') + '</div></div>' +
+      '<div class="amt">' + (b.variable ? '~' : '') + money(b.amount) + '</div><button class="btn alt btn-sm" data-act="hidebill" data-key="' + esc(b.key) + '">Not a bill</button></div>';
+  });
+  var hid = hiddenBills();
+  if (hid.length) h += '<button class="btn alt btn-sm" data-act="unhide">Restore ' + hid.length + ' removed</button>';
+  h += '</div>';
+  return h;
+}
+
+function calIndex(bills, from, to) {
+  var idx = {};
+  FBForecast.projectBills(bills, from, to).forEach(function (x) { (idx[x.iso] = idx[x.iso] || []).push(x); });
+  return idx;
+}
+function calendarHTML(bills, today) {
+  if (!S.cal) S.cal = { y: today.getFullYear(), m: today.getMonth() };
+  var y = S.cal.y, mo = S.cal.m, first = new Date(y, mo, 1), end = new Date(y, mo + 1, 1);
+  var idx = calIndex(bills, first > today ? first : today, end), monthTotal = 0;
+  Object.keys(idx).forEach(function (k) { idx[k].forEach(function (x) { monthTotal += x.bill.amount; }); });
+  var h = '<div class="card"><div class="calhead"><button class="step" data-act="calnav" data-d="-1" aria-label="Previous month">‹</button>' +
+    '<div class="caltitle"><b>' + MONTH_FULL[mo] + ' ' + y + '</b><div class="small muted">' + (monthTotal ? money(monthTotal) + ' in bills expected' : 'no bills expected') + '</div></div>' +
+    '<button class="step" data-act="calnav" data-d="1" aria-label="Next month">›</button></div><div class="calgrid">';
+  DOW.forEach(function (d) { h += '<div class="dow">' + d[0] + '</div>'; });
+  for (var i = 0; i < first.getDay(); i++) h += '<div class="cd off"></div>';
+  for (var d = 1, dim = new Date(y, mo + 1, 0).getDate(); d <= dim; d++) {
+    var dt = new Date(y, mo, d), iso = FBForecast.localIso(dt), list = idx[iso], isToday = dt.getTime() === today.getTime();
+    var cls = 'cd' + (dt < today ? ' past' : '') + (isToday ? ' today' : '') + (list ? ' has' : '');
+    if (list) {
+      var tot = list.reduce(function (a, x) { return a + x.bill.amount; }, 0);
+      h += '<button class="' + cls + '" data-act="calday" data-iso="' + iso + '"><span class="dn">' + d + '</span><span class="da">' + compact(tot) + '</span></button>';
+    } else h += '<div class="' + cls + '"><span class="dn">' + d + '</span></div>';
+  }
+  return h + '</div></div>';
 }
 
 function viewTransactions() {
@@ -403,6 +535,36 @@ var A = {
 
   import: function () { if (needOnline()) $('#f-file').click(); },
 
+  meals: function (el) {
+    var v = Math.max(0, Math.min(21, mealsGoal() + parseInt(el.dataset.d, 10)));
+    saveSetting('MealsOutPerWeek', v, 'fb_meals'); renderView();
+  },
+  calnav: function (el) {
+    var d = new Date(S.cal.y, S.cal.m + parseInt(el.dataset.d, 10), 1);
+    S.cal = { y: d.getFullYear(), m: d.getMonth() }; renderView();
+  },
+  calday: function (el) {
+    var iso = el.dataset.iso, day = FBForecast.isoToDate(iso), list = calIndex(allBills(), day, addDays(day, 1))[iso] || [];
+    var tot = list.reduce(function (a, x) { return a + x.bill.amount; }, 0);
+    openSheet('<h3>' + esc(nice(day)) + '</h3><p class="muted small">' + money(tot) + ' expected</p>' + list.map(function (x) {
+      return '<div class="row"><div class="main"><div class="name">' + esc(x.bill.label) + '</div><div class="sub">' + esc(x.bill.category) + ' · ' + esc(billWhen(x.bill)) + '</div></div><div class="amt">' + (x.bill.variable ? '~' : '') + money(x.bill.amount) + '</div></div>';
+    }).join('') + '<button class="btn alt" data-act="closesheet">Close</button>');
+  },
+  hidebill: function (el) {
+    var h = hiddenBills(); if (h.indexOf(el.dataset.key) < 0) h.push(el.dataset.key);
+    saveSetting('HiddenBills', h.join('|'), 'fb_hidden'); renderView();
+  },
+  unhide: function () { saveSetting('HiddenBills', '', 'fb_hidden'); renderView(); },
+  movedining: function () {
+    if (!needOnline()) return;
+    var cands = FBForecast.diningCandidates(S.tx), descs = [];
+    cands.forEach(function (c) { descs = descs.concat(c.descriptions); });
+    if (!descs.length) return;
+    var has = S.cats.some(function (c) { return c.name === 'Dining & Restaurants'; });
+    var pre = has ? Promise.resolve() : api('addCategory', { name: 'Dining & Restaurants', color: '#993c1d', include: true }).catch(function (e) { if (e.code !== 'exists') throw e; });
+    guarded(pre.then(function () { return api('bulkRecategorize', { descriptions: descs, fromCategories: ['Other', 'Other Expenses'], category: 'Dining & Restaurants' }); }),
+      function (r) { return r.updated + ' moved to Dining'; });
+  },
   toggle: function (el) { setReviewed([findRow(+el.dataset.row)], null); },
   togglesheet: function (el) { var t = findRow(+el.dataset.row); closeSheet(); setReviewed([t], null); },
   markall: function () {
@@ -547,7 +709,7 @@ document.addEventListener('change', function (e) {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 }
-window.__fb = { S: S, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
+window.__fb = { S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
 render();
 if (cfg()) loadData();
 })();

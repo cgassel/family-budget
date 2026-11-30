@@ -12,7 +12,7 @@ button{cursor:pointer}
 .banner{margin:12px 16px 0;padding:10px 12px;border-radius:10px;font-size:14px;background:#fff4e5;color:#8a4b00}
 .banner.err{background:#fdecea;color:#a31f16}
 .tabs{position:fixed;bottom:0;left:0;right:0;display:flex;max-width:720px;margin:0 auto;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-.tabs button{flex:1;border:0;background:none;padding:10px 0 8px;font-size:12px;color:var(--muted)}
+.tabs button{flex:1;border:0;background:none;padding:10px 0 8px;font-size:11px;color:var(--muted)}
 .tabs button.on{color:var(--accent);font-weight:600}
 .card{background:var(--surface);border-radius:var(--r);padding:16px;margin-bottom:14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .card h2{font-size:15px;margin:0 0 10px}
@@ -61,3 +61,20 @@ label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
 .row.rev .sub{color:#2d6a3f}
 .tick{flex:none;width:34px;height:34px;border-radius:50%;border:1.5px solid var(--line);background:var(--surface);color:#bbb;font-size:16px;padding:0;line-height:1}
 .tick.on{background:var(--success);border-color:var(--success);color:#fff}
+
+.card.warn{background:#fff4e5;color:#6b3d00}
+.stepper{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.step{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--surface);font-size:24px;line-height:1;padding:0}
+.step:active{background:var(--bg)}
+.stepv{text-align:center}.stepv b{font-size:30px}
+.tscroll{overflow-x:auto}
+.bt{width:100%;border-collapse:collapse;font-size:13px}
+.bt th{font-weight:600;text-align:right;padding:4px 4px 6px}.bt th:first-child{text-align:left}
+.bt td{text-align:right;padding:7px 4px;border-top:1px solid var(--line);white-space:nowrap}.bt td:first-child{text-align:left;white-space:normal}
+.bt .tot td{font-weight:700}.bt .sav td{color:var(--success);font-weight:600}.bt .goalrow td{background:#e6f4ea}
+.calhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}.caltitle{text-align:center}
+.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.dow{text-align:center;font-size:11px;color:var(--muted);padding-bottom:2px}
+.cd{min-height:50px;border-radius:8px;border:0;background:var(--bg);padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px}
+.cd.off{background:none}.cd.past{opacity:.45}.cd .dn{font-size:13px}.cd .da{font-size:10px;font-weight:700}
+.cd.has{background:#e3edff;color:#134cb5}.cd.today{outline:2px solid var(--accent)}
