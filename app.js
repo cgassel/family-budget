@@ -333,11 +333,29 @@ function catOptions(sel, exclude) {
 function findRow(row) { for (var i = 0; i < S.tx.length; i++) if (S.tx[i].row === row) return S.tx[i]; return null; }
 function needOnline() { if (S.offline) { toast("You're offline — editing is disabled."); return false; } return true; }
 
+
+// Reads the category picker in the edit sheet. "+ New category…" uses the typed name
+// (reusing an existing category if the name matches one, ignoring case).
+function chosenCategory() {
+  var v = $('#f-ecat').value;
+  if (v !== '__new__') return { name: v, isNew: false };
+  var name = $('#f-ecatnew').value.trim();
+  if (!name) { toast('Type a name for the new category.'); return null; }
+  var hit = allCatNames().filter(function (n) { return n.toLowerCase() === name.toLowerCase(); })[0];
+  return hit ? { name: hit, isNew: false } : { name: name, isNew: true };
+}
+// New categories that mostly hold money coming in stay out of the spending budget.
+function withNewCategory(c, spending) {
+  if (!c.isNew) return Promise.resolve();
+  return api('addCategory', { name: c.name, color: '#888780', include: spending }).catch(function (e) { if (e.code !== 'exists') throw e; });
+}
+
 function openEdit(row) {
   var t = findRow(row); if (!t) return;
   var n = S.tx.filter(function (x) { return x.description === t.description; }).length;
   openSheet('<h3>' + esc(t.description) + '</h3><p class="muted small">' + esc(t.date) + ' · ' + money(t.amount, 2) + '</p>' +
-    '<label for="f-ecat">Category</label><select id="f-ecat">' + catOptions(t.category) + '</select>' +
+    '<label for="f-ecat">Category</label><select id="f-ecat">' + catOptions(t.category) + '<option value="__new__">+ New category…</option></select>' +
+    '<div id="f-newwrap" hidden><label for="f-ecatnew">New category name</label><input id="f-ecatnew" type="text" maxlength="80" autocomplete="off"></div>' +
     '<button class="btn" data-act="saveone" data-row="' + row + '">Save this one</button>' +
     (n > 1 ? '<button class="btn alt" data-act="saveall" data-row="' + row + '">Apply to all ' + n + ' with this description</button>' : '') +
     '<button class="btn alt" data-act="closesheet">Cancel</button>');
@@ -382,16 +400,19 @@ var A = {
 
   saveone: function (el) {
     if (!needOnline()) return;
-    var t = findRow(+el.dataset.row), cat = $('#f-ecat').value; if (!t) return;
-    closeSheet(); t.category = cat; renderView();
-    guarded(api('updateCategory', { row: t.row, category: cat, expect: { description: t.description, amount: t.amount } }), function () { return 'Saved'; });
+    var t = findRow(+el.dataset.row); if (!t) return;
+    var c = chosenCategory(); if (!c) return;
+    var upd = { row: t.row, category: c.name, expect: { description: t.description, amount: t.amount } };
+    closeSheet(); t.category = c.name; renderView();
+    guarded(withNewCategory(c, t.amount < 0).then(function () { return api('updateCategory', upd); }), function () { return c.isNew ? 'Saved in new category' : 'Saved'; });
   },
   saveall: function (el) {
     if (!needOnline()) return;
-    var t = findRow(+el.dataset.row), cat = $('#f-ecat').value; if (!t) return;
-    var d = t.description; closeSheet();
-    S.tx.forEach(function (x) { if (x.description === d) x.category = cat; }); renderView();
-    guarded(api('bulkUpdateCategory', { description: d, category: cat }), function (r) { return r.updated + ' updated'; });
+    var t = findRow(+el.dataset.row); if (!t) return;
+    var c = chosenCategory(); if (!c) return;
+    var d = t.description, net = 0; closeSheet();
+    S.tx.forEach(function (x) { if (x.description === d) { x.category = c.name; net += x.amount; } }); renderView();
+    guarded(withNewCategory(c, net < 0).then(function () { return api('bulkUpdateCategory', { description: d, category: c.name }); }), function (r) { return r.updated + ' updated'; });
   },
 
   addcat: function () {
@@ -487,6 +508,7 @@ document.addEventListener('change', function (e) {
   var id = e.target.id;
   if (id === 'f-month') { S.month = e.target.value; S.shown = 50; renderTxList(); }
   else if (id === 'f-cat') { S.cat = e.target.value; S.shown = 50; renderTxList(); }
+  else if (id === 'f-ecat') { var w = $('#f-newwrap'); w.hidden = e.target.value !== '__new__'; if (!w.hidden) $('#f-ecatnew').focus(); }
   else if (id === 'f-file') { var f = e.target.files; handleFiles(f); e.target.value = ''; }
 });
 
