@@ -57,3 +57,7 @@ label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
 .diff{font-size:13px;font-weight:600;white-space:nowrap}
 .gap{margin-top:14px}.tight{margin:8px 0 0}
 .row .amt{min-width:64px;text-align:right}
+.row.rev{background:#e6f4ea;margin:0 -16px;padding-left:16px;padding-right:16px}
+.row.rev .sub{color:#2d6a3f}
+.tick{flex:none;width:34px;height:34px;border-radius:50%;border:1.5px solid var(--line);background:var(--surface);color:#bbb;font-size:16px;padding:0;line-height:1}
+.tick.on{background:var(--success);border-color:var(--success);color:#fff}

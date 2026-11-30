@@ -39,7 +39,7 @@ function validUrl(u) {
 var S = {
   tx: [], cats: [], settings: {},
   tab: 'overview', period: 'monthly',
-  q: '', month: 'all', cat: 'all', shown: 50,
+  q: '', month: 'all', cat: 'all', rev: 'all', shown: 50,
   cmp: null, busy: false, offline: false, syncedAt: null, error: ''
 };
 var ERR = {
@@ -221,7 +221,7 @@ function viewTransactions() {
     ms.map(function (x) { return '<option value="' + x + '"' + (S.month === x ? ' selected' : '') + '>' + ymLabel(x) + '</option>'; }).join('') +
     '</select><select id="f-cat"><option value="all">All categories</option>' +
     allCatNames().map(function (n) { return '<option value="' + esc(n) + '"' + (S.cat === n ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') +
-    '</select></div><div id="txlist"></div>';
+    '</select></div><div class="toolbar"><select id="f-rev"><option value="all"' + (S.rev === 'all' ? ' selected' : '') + '>All transactions</option><option value="no"' + (S.rev === 'no' ? ' selected' : '') + '>Not reviewed</option><option value="yes"' + (S.rev === 'yes' ? ' selected' : '') + '>Reviewed</option></select></div><div id="txlist"></div>';
   return h;
 }
 function allCatNames() {
@@ -232,7 +232,7 @@ function allCatNames() {
 function filteredTx() {
   var q = S.q.trim().toLowerCase();
   return S.tx.filter(function (t) {
-    return (S.month === 'all' || t.ym === S.month) && (S.cat === 'all' || t.category === S.cat) &&
+    return (S.month === 'all' || t.ym === S.month) && (S.cat === 'all' || t.category === S.cat) && (S.rev === 'all' || (S.rev === 'yes') === !!t.reviewed) &&
       (!q || t.description.toLowerCase().indexOf(q) >= 0 || t.category.toLowerCase().indexOf(q) >= 0);
   }).sort(function (a, b) { return a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : b.row - a.row; });
 }
@@ -241,11 +241,15 @@ function renderTxList() {
   var list = filteredTx(), m = catMap();
   if (!list.length) { box.innerHTML = '<div class="empty">No transactions match your filters.</div>'; return; }
   var sum = list.reduce(function (s, t) { return s + t.amount; }, 0);
-  var h = '<p class="muted small">' + list.length + ' transactions · net ' + money(sum, 2) + '</p><div class="card">';
+  var done = list.filter(function (t) { return t.reviewed; }).length;
+  var h = '<p class="muted small">' + list.length + ' transactions · net ' + money(sum, 2) + ' · ' + done + ' reviewed</p>';
+  if (done < list.length) h += '<button class="btn alt btn-sm" data-act="markall">Mark all ' + (list.length - done) + ' shown as reviewed</button>';
+  h += '<div class="card">';
   list.slice(0, S.shown).forEach(function (t) {
-    h += '<div class="row tap" data-act="edit" data-row="' + t.row + '"><span class="dot" data-c="' + esc(colorOf(t.category, m)) + '"></span>' +
+    h += '<div class="row tap' + (t.reviewed ? ' rev' : '') + '" data-act="edit" data-row="' + t.row + '"><span class="dot" data-c="' + esc(colorOf(t.category, m)) + '"></span>' +
       '<div class="main"><div class="name">' + esc(t.description) + '</div><div class="sub">' + esc(t.date) + ' · ' + esc(t.category || 'Uncategorized') + (m[t.category] || !t.category ? '' : ' ⚠') + '</div></div>' +
-      '<div class="amt ' + (t.amount > 0 ? 'pos' : '') + '">' + money(t.amount, 2) + '</div></div>';
+      '<div class="amt ' + (t.amount > 0 ? 'pos' : '') + '">' + money(t.amount, 2) + '</div>' +
+      '<button class="tick' + (t.reviewed ? ' on' : '') + '" data-act="toggle" data-row="' + t.row + '" aria-label="' + (t.reviewed ? 'Reviewed — tap to undo' : 'Mark reviewed') + '">✓</button></div>';
   });
   h += '</div>';
   if (list.length > S.shown) h += '<button class="btn alt" data-act="more">Show more (' + (list.length - S.shown) + ' left)</button>';
@@ -356,7 +360,8 @@ function openEdit(row) {
   openSheet('<h3>' + esc(t.description) + '</h3><p class="muted small">' + esc(t.date) + ' · ' + money(t.amount, 2) + '</p>' +
     '<label for="f-ecat">Category</label><select id="f-ecat">' + catOptions(t.category) + '<option value="__new__">+ New category…</option></select>' +
     '<div id="f-newwrap" hidden><label for="f-ecatnew">New category name</label><input id="f-ecatnew" type="text" maxlength="80" autocomplete="off"></div>' +
-    '<button class="btn" data-act="saveone" data-row="' + row + '">Save this one</button>' +
+    '<button class="btn" data-act="saveone" data-row="' + row + '">Save &amp; mark reviewed</button>' +
+    '<button class="btn alt" data-act="togglesheet" data-row="' + row + '">' + (t.reviewed ? 'Mark as not reviewed' : 'Mark reviewed (keep category)') + '</button>' +
     (n > 1 ? '<button class="btn alt" data-act="saveall" data-row="' + row + '">Apply to all ' + n + ' with this description</button>' : '') +
     '<button class="btn alt" data-act="closesheet">Cancel</button>');
 }
@@ -398,12 +403,20 @@ var A = {
 
   import: function () { if (needOnline()) $('#f-file').click(); },
 
+  toggle: function (el) { setReviewed([findRow(+el.dataset.row)], null); },
+  togglesheet: function (el) { var t = findRow(+el.dataset.row); closeSheet(); setReviewed([t], null); },
+  markall: function () {
+    var list = filteredTx().filter(function (t) { return !t.reviewed; });
+    openSheet('<h3>Mark ' + list.length + ' as reviewed?</h3><p class="muted small">This marks every transaction in the current list (' + list.length + ' not yet reviewed) as reviewed. Narrow the filters first if you only meant some of them.</p>' +
+      '<button class="btn" data-act="markallgo">Yes, mark ' + list.length + ' reviewed</button><button class="btn alt" data-act="closesheet">Cancel</button>');
+  },
+  markallgo: function () { closeSheet(); setReviewed(filteredTx().filter(function (t) { return !t.reviewed; }), true); },
   saveone: function (el) {
     if (!needOnline()) return;
     var t = findRow(+el.dataset.row); if (!t) return;
     var c = chosenCategory(); if (!c) return;
-    var upd = { row: t.row, category: c.name, expect: { description: t.description, amount: t.amount } };
-    closeSheet(); t.category = c.name; renderView();
+    var upd = { row: t.row, category: c.name, reviewed: true, expect: { description: t.description, amount: t.amount } };
+    closeSheet(); t.category = c.name; t.reviewed = true; renderView();
     guarded(withNewCategory(c, t.amount < 0).then(function () { return api('updateCategory', upd); }), function () { return c.isNew ? 'Saved in new category' : 'Saved'; });
   },
   saveall: function (el) {
@@ -411,8 +424,8 @@ var A = {
     var t = findRow(+el.dataset.row); if (!t) return;
     var c = chosenCategory(); if (!c) return;
     var d = t.description, net = 0; closeSheet();
-    S.tx.forEach(function (x) { if (x.description === d) { x.category = c.name; net += x.amount; } }); renderView();
-    guarded(withNewCategory(c, net < 0).then(function () { return api('bulkUpdateCategory', { description: d, category: c.name }); }), function (r) { return r.updated + ' updated'; });
+    S.tx.forEach(function (x) { if (x.description === d) { x.category = c.name; x.reviewed = true; net += x.amount; } }); renderView();
+    guarded(withNewCategory(c, net < 0).then(function () { return api('bulkUpdateCategory', { description: d, category: c.name, reviewed: true }); }), function (r) { return r.updated + ' updated'; });
   },
 
   addcat: function () {
@@ -468,6 +481,23 @@ var A = {
   }
 };
 
+// list: transactions to change. value: true/false, or null to flip a single one.
+function setReviewed(list, value) {
+  list = list.filter(Boolean);
+  if (!list.length || !needOnline()) return;
+  var v = value === null ? !list[0].reviewed : value;
+  list.forEach(function (t) { t.reviewed = v; });
+  renderView();
+  var items = list.map(function (t) { return { row: t.row, description: t.description, amount: t.amount }; });
+  api('setReviewed', { items: items, reviewed: v }).then(function (r) {
+    if (r.stale) { toast('Some rows changed in the sheet — refreshing.'); return loadData(true); }
+    return loadData(true);
+  }).catch(function (e) {
+    toast(e.code === 'unknown_action' ? 'Update your Apps Script Code.gs (new version) to save reviewed marks.' : (e.message || ERR.server_error));
+    return loadData(true);
+  });
+}
+
 function handleFiles(files) {
   var list = Array.prototype.slice.call(files || []).filter(function (f) { return f.size < 2000000; });
   if (!list.length) { toast('Choose a .csv file under 2 MB.'); return; }
@@ -507,6 +537,7 @@ document.addEventListener('input', function (e) {
 document.addEventListener('change', function (e) {
   var id = e.target.id;
   if (id === 'f-month') { S.month = e.target.value; S.shown = 50; renderTxList(); }
+  else if (id === 'f-rev') { S.rev = e.target.value; S.shown = 50; renderTxList(); }
   else if (id === 'f-cat') { S.cat = e.target.value; S.shown = 50; renderTxList(); }
   else if (id === 'f-ecat') { var w = $('#f-newwrap'); w.hidden = e.target.value !== '__new__'; if (!w.hidden) $('#f-ecatnew').focus(); }
   else if (id === 'f-file') { var f = e.target.files; handleFiles(f); e.target.value = ''; }
