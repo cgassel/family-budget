@@ -61,7 +61,19 @@ function cfg() {
   var u = lsGet(LS.url), p = lsGet(LS.pass);
   return u && p ? { url: u, pass: p } : null;
 }
+// Saves are sent one at a time, in the order you made them. While any save is
+// unfinished we don't replace the screen with a fresh copy of the sheet (that
+// copy could be older than your latest edit and would undo it).
+var W = { pending: 0, seq: 0, chain: Promise.resolve() };
 function api(action, payload, override) {
+  if (override || action === 'getDashboardData' || action === 'ping') return rawApi(action, payload, override);
+  W.pending++; W.seq++;
+  var run = function () { return rawApi(action, payload); };
+  var p = W.chain.then(run, run);
+  W.chain = p.catch(function () {});
+  return p.then(function (r) { W.pending--; return r; }, function (e) { W.pending--; throw e; });
+}
+function rawApi(action, payload, override) {
   var c = override || cfg();
   if (!c) return Promise.reject({ code: 'unauthorized', message: ERR.unauthorized });
   var ctl = new AbortController();
@@ -87,9 +99,13 @@ function api(action, payload, override) {
 }
 
 function loadData(silent) {
+  if (W.pending > 0) return Promise.resolve();      // the last save to finish triggers a reload
+  var seq = W.seq;
   S.busy = true; S.error = '';
   if (!silent) renderBanner();
   return api('getDashboardData').then(function (d) {
+    if (W.pending > 0 || W.seq !== seq) { S.busy = false; S.stale = true; return; }   // you edited while this was loading
+    S.stale = false; S.apiOld = !(d.version >= 3);
     S.tx = d.transactions || []; S.cats = d.categories || []; S.settings = d.settings || {};
     S.offline = false; S.syncedAt = Date.now();
     lsSet(LS.cache, JSON.stringify({ at: S.syncedAt, tx: S.tx, cats: S.cats, settings: S.settings }));
@@ -100,7 +116,7 @@ function loadData(silent) {
     }
     S.error = e.message || ERR.server_error;
     if (e.code === 'unauthorized' || e.code === 'not_configured') { lsDel(LS.pass); }
-  }).then(function () { S.busy = false; render(); });
+  }).then(function () { S.busy = false; if (S.stale) renderBanner(); else render(); });
 }
 
 // ───────── derived data ─────────
@@ -157,6 +173,7 @@ function renderBanner() {
   var b = $('#banner'); if (!b) return;
   var h = '';
   if (S.error) h = '<div class="banner err">' + esc(S.error) + '</div>';
+  else if (S.apiOld && !S.offline) h = '<div class="banner err">Your Google Apps Script is out of date, so reviewed marks, your meals goal and hidden bills won’t be saved. Paste the newest Code.gs and deploy a <b>New version</b> (Deploy → Manage deployments).</div>';
   else if (S.busy) h = '<div class="banner">Syncing…</div>';
   else if (S.offline) h = '<div class="banner">Offline — showing data saved ' + esc(new Date(S.syncedAt).toLocaleString()) + '. Editing is disabled.</div>';
   b.innerHTML = h;
@@ -230,7 +247,7 @@ function hiddenBills() {
 }
 function saveSetting(k, v, lsKey) {
   S.settings[k] = v; lsSet(lsKey, String(v));
-  if (!S.offline) api('saveSettings', { settings: (function () { var o = {}; o[k] = v; return o; })() }).catch(function () {});
+  if (!S.offline) api('saveSettings', { settings: (function () { var o = {}; o[k] = v; return o; })() }).catch(function () {}).then(function () { return loadData(true); });
 }
 function nice(d) { return DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate(); }
 function compact(n) { return n >= 1000 ? '$' + (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : '$' + Math.round(n); }
@@ -501,7 +518,7 @@ function openEdit(row) {
 function guarded(promise, okMsg) {
   return promise.then(function (r) { if (okMsg) toast(okMsg(r)); return loadData(true); }).catch(function (e) {
     toast(e.message || ERR.server_error);
-    if (e.code === 'stale_row') return loadData(true);
+    return loadData(true);                         // roll the screen back to what the sheet really has
   });
 }
 
@@ -709,7 +726,7 @@ document.addEventListener('change', function (e) {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 }
-window.__fb = { S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
+window.__fb = { W: W, S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
 render();
 if (cfg()) loadData();
 })();
