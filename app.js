@@ -40,7 +40,7 @@ var S = {
   tx: [], cats: [], settings: {},
   tab: 'overview', period: 'monthly',
   q: '', month: 'all', cat: 'all', rev: 'all', shown: 50,
-  cmp: null, cal: null, busy: false, offline: false, syncedAt: null, error: ''
+  cmp: null, cal: null, pnlYear: null, busy: false, offline: false, syncedAt: null, error: ''
 };
 var ERR = {
   not_configured: "The passcode isn't set on the server yet. In Apps Script, add a Script property APP_PASSCODE (10+ characters).",
@@ -190,7 +190,7 @@ function incomeMonthly() {
 }
 
 // ───────── rendering ─────────
-var TABS = [['overview', 'Overview'], ['forecast', 'Forecast'], ['transactions', 'Transactions'], ['compare', 'Compare'], ['categories', 'Categories'], ['plan', 'Plan']];
+var TABS = [['overview', 'Overview'], ['forecast', 'Forecast'], ['transactions', 'Transactions'], ['compare', 'Compare'], ['categories', 'Categories'], ['plan', 'Plan'], ['pnl', 'P&L']];
 
 function render() {
   var app = $('#app');
@@ -236,7 +236,7 @@ function loginHTML() {
 
 function renderView() {
   var v = $('#view'); if (!v) return;
-  var fn = { overview: viewOverview, forecast: viewForecast, transactions: viewTransactions, compare: viewCompare, categories: viewCategories, plan: viewPlan }[S.tab];
+  var fn = { overview: viewOverview, forecast: viewForecast, transactions: viewTransactions, compare: viewCompare, categories: viewCategories, plan: viewPlan, pnl: viewPnl }[S.tab];
   v.innerHTML = S.busy && !S.tx.length ? '' : fn();
   applyDyn(v);
   if (S.tab === 'transactions') renderTxList();
@@ -570,11 +570,102 @@ function guarded(promise, okMsg) {
   });
 }
 
+
+// ───────── Profit & Loss ─────────
+var REVENUE_RE = /revenue|sales|deposit|income|interest|reward/i;
+// Cash-basis P&L for one calendar year. Revenue = money-in categories that are not part of the spending budget;
+// expenses = budget categories (refunds net against them); everything else (owner draws, transfers,
+// card payments) is listed separately and left out of profit.
+function pnlFor(year) {
+  var m = catMap(), cell = {}, mset = {};
+  S.tx.forEach(function (t) {
+    if (!t.ym || t.ym.slice(0, 4) !== year) return;
+    var c = t.category || 'Uncategorized', kind;
+    if (isIncluded(t.category, m)) kind = 'expense';
+    else kind = REVENUE_RE.test(c) ? 'revenue' : 'other';
+    var amt = kind === 'expense' ? -t.amount : t.amount;   // expenses shown as positive cost
+    var k = kind + '|' + c;
+    cell[k] = cell[k] || { kind: kind, name: c, total: 0, by: {} };
+    cell[k].total += amt;
+    cell[k].by[t.ym] = (cell[k].by[t.ym] || 0) + amt;
+    mset[t.ym] = 1;
+  });
+  var rows = Object.keys(cell).map(function (k) { return cell[k]; });
+  function pick(kind) { return rows.filter(function (r) { return r.kind === kind; }).sort(function (a, b) { return Math.abs(b.total) - Math.abs(a.total); }); }
+  var rev = pick('revenue'), exp = pick('expense'), oth = pick('other');
+  function sum(l) { return l.reduce(function (a, r) { return a + r.total; }, 0); }
+  var months = []; for (var i = 1; i <= 12; i++) months.push(year + '-' + (i < 10 ? '0' : '') + i);
+  function mt(l, ym) { return l.reduce(function (a, r) { return a + (r.by[ym] || 0); }, 0); }
+  return { year: year, revenue: rev, expenses: exp, other: oth, totalRevenue: sum(rev), totalExpenses: sum(exp), net: sum(rev) - sum(exp),
+    months: months, monthNet: function (ym) { return mt(rev, ym) - mt(exp, ym); }, monthSum: mt,
+    flagged: exp.filter(function (r) { return r.name === 'Other' || r.name === 'Other Expenses' || r.name === 'Uncategorized'; }) };
+}
+function pnlYears() {
+  var s = {}; months().forEach(function (ym) { s[ym.slice(0, 4)] = 1; });
+  return Object.keys(s).sort();
+}
+function viewPnl() {
+  var ys = pnlYears();
+  if (!ys.length) return noData();
+  if (!S.pnlYear || ys.indexOf(S.pnlYear) < 0) S.pnlYear = ys[ys.length - 1];
+  var P = pnlFor(S.pnlYear);
+  var h = '<div class="chips noprint">' + ys.slice().reverse().map(function (y) {
+    return '<button class="chip' + (y === S.pnlYear ? ' on' : '') + '" data-act="pnlyear" data-v="' + y + '">' + y + '</button>';
+  }).join('') + '</div>';
+  h += '<div class="card"><h2>Profit &amp; Loss — ' + esc((activeProfile() || {}).name || 'Business') + '</h2><p class="muted small">January 1 – December 31, ' + esc(P.year) + ' · cash basis (based on bank and card activity)</p>';
+  function section(title, list, total, totalLabel) {
+    var o = '<div class="pl-h">' + title + '</div>';
+    list.forEach(function (r) { o += '<div class="pl-r"><span>' + esc(r.name) + '</span><span>' + money(r.total, 2) + '</span></div>'; });
+    return o + '<div class="pl-t"><span>' + totalLabel + '</span><span>' + money(total, 2) + '</span></div>';
+  }
+  h += section('Revenue', P.revenue, P.totalRevenue, 'Total revenue');
+  h += section('Expenses', P.expenses, P.totalExpenses, 'Total expenses');
+  h += '<div class="pl-t pl-net"><span>Net profit (loss)</span><span class="' + (P.net < 0 ? 'neg' : 'pos') + '">' + money(P.net, 2) + '</span></div></div>';
+  if (P.flagged.length) {
+    h += '<div class="card noprint"><h2>⚠ Needs a look before you send it</h2><p class="muted small">' + P.flagged.map(function (r) { return esc(r.name) + ' ' + money(r.total, 2); }).join(' · ') +
+      ' is not sorted into a specific category yet. Your accountant will want these broken out.</p></div>';
+  }
+  if (P.other.length) {
+    h += '<div class="card"><h2>Not part of profit</h2><p class="muted small">Owner draws, transfers and card payments. Listed for reference, not counted as revenue or expense.</p>' +
+      P.other.map(function (r) { return '<div class="pl-r"><span>' + esc(r.name) + '</span><span>' + money(r.total, 2) + '</span></div>'; }).join('') + '</div>';
+  }
+  h += '<div class="noprint"><button class="btn" data-act="pnlcsv">Download for accountant (CSV, monthly)</button> <button class="btn alt" data-act="pnlprint">Print / Save as PDF</button></div>';
+  return h;
+}
+function csvCell(v) {
+  if (typeof v === 'number') return v.toFixed(2);
+  var s = String(v == null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+function pnlCsv(P) {
+  var head = ['Category'].concat(P.months.map(ymLabel), ['Total']), L = [head.map(csvCell).join(',')];
+  function line(label, list, sign) {
+    var r = [label]; P.months.forEach(function (ym) { r.push(P.monthSum(list, ym)); }); r.push(list.reduce(function (a, x) { return a + x.total; }, 0));
+    return r;
+  }
+  function cats(list) { list.forEach(function (c) { L.push([c.name].concat(P.months.map(function (ym) { return c.by[ym] || 0; }), [c.total]).map(csvCell).join(',')); }); }
+  L.push(['REVENUE'].map(csvCell).join(',')); cats(P.revenue); L.push(line('Total revenue', P.revenue, 1).map(csvCell).join(','));
+  L.push(['EXPENSES'].map(csvCell).join(',')); cats(P.expenses); L.push(line('Total expenses', P.expenses, 1).map(csvCell).join(','));
+  L.push((['Net profit (loss)'].concat(P.months.map(function (ym) { return P.monthNet(ym); }), [P.net])).map(csvCell).join(','));
+  if (P.other.length) { L.push(''); L.push(['NOT PART OF PROFIT (owner draws, transfers, card payments)'].map(csvCell).join(',')); cats(P.other); }
+  return L.join('\r\n') + '\r\n';
+}
+function downloadPnl() {
+  var P = pnlFor(S.pnlYear), name = ((activeProfile() || {}).name || 'Business').replace(/[^\w\-]+/g, '_');
+  var blob = new Blob([pnlCsv(P)], { type: 'text/csv' }), url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = name + '_PnL_' + P.year + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+}
+
 // ───────── actions ─────────
 var A = {
   tab: function (el) { S.tab = el.dataset.v; window.scrollTo(0, 0); render(); },
   period: function (el) { S.period = el.dataset.v; renderView(); },
   cmp: function (el) { S.cmp = el.dataset.v; renderView(); },
+  pnlyear: function (el) { S.pnlYear = el.dataset.v; renderView(); },
+  pnlcsv: function () { downloadPnl(); },
+  pnlprint: function () { window.print(); },
   sync: function () { loadData(); },
   more: function () { S.shown += 50; renderTxList(); },
   closesheet: closeSheet,
@@ -821,7 +912,7 @@ migrateLegacy();
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 }
-window.__fb = { loadProfiles: loadProfiles, activeProfile: activeProfile, W: W, S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
+window.__fb = { loadProfiles: loadProfiles, activeProfile: activeProfile, W: W, S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A, pnlFor: pnlFor, pnlCsv: pnlCsv, csvCell: csvCell };
 render();
 if (cfg()) loadData();
 })();
