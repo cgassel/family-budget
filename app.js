@@ -57,9 +57,46 @@ var ERR = {
 };
 
 // ───────── API ─────────
+// Each business/budget is a "profile": its own Web app URL + passcode (so its own
+// Google Sheet), its own cached data and its own forecast settings.
+function loadProfiles() {
+  var p = null; try { p = JSON.parse(lsGet('fb_profiles') || 'null'); } catch (e) {}
+  return Array.isArray(p) ? p : [];
+}
+function saveProfiles(p) { lsSet('fb_profiles', JSON.stringify(p)); }
+function migrateLegacy() {            // phones set up before profiles existed
+  if (loadProfiles().length) return;
+  var u = lsGet('fb_url'); if (!u) return;
+  var id = 'p' + Date.now().toString(36);
+  saveProfiles([{ id: id, name: 'Family Budget', url: u, pass: lsGet('fb_pass') || '' }]);
+  lsSet('fb_active', id);
+  var c = lsGet('fb_cache'); if (c) lsSet('fb_cache_' + id, c);
+  ['fb_meals', 'fb_hidden'].forEach(function (k) { var v = lsGet(k); if (v !== null) lsSet(k + '_' + id, v); });
+  ['fb_url', 'fb_pass', 'fb_cache', 'fb_meals', 'fb_hidden'].forEach(lsDel);
+}
+function activeProfile() {
+  var ps = loadProfiles(), id = lsGet('fb_active');
+  return ps.filter(function (p) { return p.id === id; })[0] || ps[0] || null;
+}
+function activeId() { var p = activeProfile(); return p ? p.id : 'none'; }
+function pkey(k) { return k + '_' + activeId(); }
+function updateProfile(id, patch) {
+  var ps = loadProfiles();
+  ps.forEach(function (p) { if (p.id === id) Object.keys(patch).forEach(function (k) { p[k] = patch[k]; }); });
+  saveProfiles(ps);
+}
 function cfg() {
-  var u = lsGet(LS.url), p = lsGet(LS.pass);
-  return u && p ? { url: u, pass: p } : null;
+  var p = activeProfile();
+  return p && p.url && p.pass ? { url: p.url, pass: p.pass } : null;
+}
+function resetState() {
+  S.tx = []; S.cats = []; S.settings = {}; S.q = ''; S.month = 'all'; S.cat = 'all'; S.rev = 'all'; S.shown = 50;
+  S.cmp = null; S.cal = null; S.tab = 'overview'; S.error = ''; S.offline = false; S.apiOld = false; S.stale = false; S.syncedAt = null;
+}
+function loadCache(id) {
+  var c = null; try { c = JSON.parse(lsGet('fb_cache_' + id) || 'null'); } catch (x) {}
+  if (!c) return false;
+  S.tx = c.tx; S.cats = c.cats; S.settings = c.settings; S.syncedAt = c.at; return true;
 }
 // Saves are sent one at a time, in the order you made them. While any save is
 // unfinished we don't replace the screen with a fresh copy of the sheet (that
@@ -100,22 +137,23 @@ function rawApi(action, payload, override) {
 
 function loadData(silent) {
   if (W.pending > 0) return Promise.resolve();      // the last save to finish triggers a reload
-  var seq = W.seq;
+  var seq = W.seq, pid = activeId();
   S.busy = true; S.error = '';
   if (!silent) renderBanner();
   return api('getDashboardData').then(function (d) {
+    if (pid !== activeId()) return;                  // you switched profiles while this loaded
     if (W.pending > 0 || W.seq !== seq) { S.busy = false; S.stale = true; return; }   // you edited while this was loading
     S.stale = false; S.apiOld = !(d.version >= 3);
     S.tx = d.transactions || []; S.cats = d.categories || []; S.settings = d.settings || {};
     S.offline = false; S.syncedAt = Date.now();
-    lsSet(LS.cache, JSON.stringify({ at: S.syncedAt, tx: S.tx, cats: S.cats, settings: S.settings }));
+    lsSet('fb_cache_' + pid, JSON.stringify({ at: S.syncedAt, tx: S.tx, cats: S.cats, settings: S.settings }));
   }).catch(function (e) {
+    if (pid !== activeId()) return;
     if (e.code === 'network') {
-      var c = null; try { c = JSON.parse(lsGet(LS.cache) || 'null'); } catch (x) {}
-      if (c) { S.tx = c.tx; S.cats = c.cats; S.settings = c.settings; S.syncedAt = c.at; S.offline = true; return; }
+      if (loadCache(pid)) { S.offline = true; return; }
     }
     S.error = e.message || ERR.server_error;
-    if (e.code === 'unauthorized' || e.code === 'not_configured') { lsDel(LS.pass); }
+    if (e.code === 'unauthorized' || e.code === 'not_configured') { updateProfile(pid, { pass: '' }); }
   }).then(function () { S.busy = false; if (S.stale) renderBanner(); else render(); });
 }
 
@@ -156,9 +194,9 @@ var TABS = [['overview', 'Overview'], ['forecast', 'Forecast'], ['transactions',
 
 function render() {
   var app = $('#app');
-  if (!cfg()) { app.innerHTML = loginHTML(); return; }
+  if (S.adding || !cfg()) { app.innerHTML = loginHTML(); return; }
   app.innerHTML =
-    '<header class="top"><h1>Family Budget</h1><div>' +
+    '<header class="top"><button class="title" data-act="settings" aria-label="Switch or manage budgets">' + esc((activeProfile() || {}).name || 'Budget') + ' <span class="muted">▾</span></button><div>' +
     '<button class="icon-btn" data-act="sync" aria-label="Sync">↻</button>' +
     '<button class="icon-btn" data-act="settings" aria-label="Settings">⚙</button></div></header>' +
     '<div id="banner"></div><main id="view"></main>' +
@@ -180,13 +218,20 @@ function renderBanner() {
 }
 
 function loginHTML() {
-  return '<div class="login"><h1>Family Budget</h1><p class="muted">Connect to your Google Sheet. You only do this once per phone.</p>' +
+  var ap = activeProfile(), adding = S.adding || !ap;
+  var d = S.draft || (adding ? { name: '', url: '' } : { name: ap.name, url: ap.url });
+  var canCancel = S.adding && loadProfiles().length;
+  return '<div class="login"><h1>' + (adding ? (loadProfiles().length ? 'Add a budget' : 'Family Budget') : 'Sign in to ' + esc(ap.name)) + '</h1>' +
+    '<p class="muted">' + (adding ? 'Each budget or business has its own Google Sheet and passcode.' : 'Enter your passcode to continue.') + '</p>' +
     (S.error ? '<div class="err-text">' + esc(S.error) + '</div>' : '') +
+    '<label for="f-name">Name</label>' +
+    '<input id="f-name" type="text" maxlength="40" autocomplete="off" placeholder="e.g. My business" value="' + esc(d.name) + '">' +
     '<label for="f-url">Web app URL (ends in /exec)</label>' +
-    '<input id="f-url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(lsGet(LS.url) || '') + '">' +
+    '<input id="f-url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(d.url) + '">' +
     '<label for="f-pass">Passcode</label>' +
     '<input id="f-pass" type="password" autocomplete="current-password">' +
-    '<button class="btn" data-act="connect">Connect</button></div>';
+    '<button class="btn" data-act="connect">Connect</button>' +
+    (canCancel ? '<button class="btn alt" data-act="canceladd">Cancel</button>' : '') + '</div>';
 }
 
 function renderView() {
@@ -236,17 +281,17 @@ function startOfToday() { var n = new Date(); return new Date(n.getFullYear(), n
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
 function mealsGoal() {
   var v = S.settings.MealsOutPerWeek;
-  if (v === undefined || v === '') v = lsGet('fb_meals');
+  if (v === undefined || v === '') v = lsGet(pkey('fb_meals'));
   v = parseInt(v, 10);
   return isNaN(v) ? 2 : Math.max(0, Math.min(21, v));
 }
 function hiddenBills() {
   var v = S.settings.HiddenBills;
-  if (v === undefined) v = lsGet('fb_hidden') || '';
+  if (v === undefined) v = lsGet(pkey('fb_hidden')) || '';
   return String(v).split('|').filter(Boolean);
 }
 function saveSetting(k, v, lsKey) {
-  S.settings[k] = v; lsSet(lsKey, String(v));
+  S.settings[k] = v; lsSet(pkey(lsKey), String(v));
   if (!S.offline) api('saveSettings', { settings: (function () { var o = {}; o[k] = v; return o; })() }).catch(function () {}).then(function () { return loadData(true); });
 }
 function nice(d) { return DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate(); }
@@ -516,9 +561,12 @@ function openEdit(row) {
 }
 
 function guarded(promise, okMsg) {
-  return promise.then(function (r) { if (okMsg) toast(okMsg(r)); return loadData(true); }).catch(function (e) {
-    toast(e.message || ERR.server_error);
-    return loadData(true);                         // roll the screen back to what the sheet really has
+  W.pending++; W.seq++;                       // counts as "saving" from the moment you tap
+  var released = false;
+  function release() { if (!released) { released = true; W.pending--; } }
+  return promise.then(function (r) { release(); if (okMsg) toast(okMsg(r)); return loadData(true); }, function (e) {
+    release(); toast(e.message || ERR.server_error);
+    return loadData(true);                    // roll the screen back to what the sheet really has
   });
 }
 
@@ -533,22 +581,68 @@ var A = {
   edit: function (el) { openEdit(+el.dataset.row); },
 
   connect: function () {
-    var url = $('#f-url').value.trim(), pass = $('#f-pass').value;
+    var name = $('#f-name').value.trim(), url = $('#f-url').value.trim(), pass = $('#f-pass').value;
+    S.draft = { name: name, url: url };
+    if (!name) { S.error = 'Give this budget a name.'; render(); return; }
     if (!validUrl(url)) { S.error = 'That doesn’t look like a Web app URL (https://script.google.com/macros/s/…/exec).'; render(); return; }
     if (!pass) { S.error = 'Enter your passcode.'; render(); return; }
+    var ap = activeProfile(), isNew = S.adding || !ap;
     S.error = ''; $('#app').innerHTML = '<div class="login"><h1>Connecting…</h1></div>';
     api('ping', {}, { url: url, pass: pass }).then(function () {
-      lsSet(LS.url, url); lsSet(LS.pass, pass); return loadData();
-    }).catch(function (e) { S.error = e.message || ERR.server_error; lsSet(LS.url, url); render(); });
+      var id;
+      if (isNew) {
+        id = 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
+        var ps = loadProfiles(); ps.push({ id: id, name: name, url: url, pass: pass }); saveProfiles(ps);
+      } else { id = ap.id; updateProfile(id, { name: name, url: url, pass: pass }); }
+      lsSet('fb_active', id); S.adding = false; S.draft = null; resetState(); loadCache(id);
+      return loadData();
+    }).catch(function (e) { S.error = e.message || ERR.server_error; render(); });
   },
+  canceladd: function () { S.adding = false; S.draft = null; S.error = ''; render(); },
 
   settings: function () {
-    openSheet('<h3>Settings</h3><p class="muted small">Connected to your Google Sheet.</p>' +
-      '<button class="btn alt" data-act="signout">Sign out of this phone</button>' +
-      '<p class="muted small">Signing out removes the passcode and saved data from this phone.</p>' +
+    var ps = loadProfiles(), id = activeId();
+    openSheet('<h3>Your budgets</h3><p class="muted small">Each one has its own Google Sheet, passcode and data. Tap to switch.</p>' +
+      ps.map(function (p) {
+        return '<div class="row tap" data-act="useprofile" data-id="' + esc(p.id) + '"><div class="main"><div class="name">' + esc(p.name) + '</div><div class="sub">' + (p.pass ? 'Signed in' : 'Signed out') + '</div></div>' +
+          (p.id === id ? '<span class="pos">✓ Open</span>' : '<span class="muted">Open ›</span>') + '</div>';
+      }).join('') +
+      '<button class="btn" data-act="addprofile">+ Add another budget or business</button>' +
+      '<label for="f-pname" class="gap">Rename this budget</label><input id="f-pname" type="text" maxlength="40" value="' + esc((activeProfile() || {}).name || '') + '">' +
+      '<button class="btn alt" data-act="renameprofile">Save name</button>' +
+      '<button class="btn alt" data-act="signout">Sign out of this budget</button>' +
+      '<button class="btn alt" data-act="removeprofile">Remove this budget from this phone…</button>' +
       '<button class="btn alt" data-act="closesheet">Close</button>');
   },
-  signout: function () { lsDel(LS.pass); lsDel(LS.cache); S.tx = []; S.cats = []; S.settings = {}; S.error = ''; closeSheet(); render(); },
+  addprofile: function () { if (W.pending > 0) { toast('Wait for saving to finish.'); return; } closeSheet(); S.adding = true; S.draft = null; S.error = ''; render(); },
+  useprofile: function (el) {
+    if (el.dataset.id === activeId()) { closeSheet(); return; }
+    if (W.pending > 0) { toast('Wait for saving to finish.'); return; }
+    closeSheet(); lsSet('fb_active', el.dataset.id); resetState();
+    var id = el.dataset.id; loadCache(id); render();
+    if (cfg()) loadData();
+  },
+  renameprofile: function () {
+    var n = $('#f-pname').value.trim(); if (!n) return;
+    updateProfile(activeId(), { name: n }); closeSheet(); render(); toast('Renamed');
+  },
+  signout: function () {
+    if (W.pending > 0) { toast('Wait for saving to finish.'); return; }
+    var id = activeId(); updateProfile(id, { pass: '' }); lsDel('fb_cache_' + id); resetState(); closeSheet(); render();
+  },
+  removeprofile: function () {
+    var p = activeProfile(); if (!p) return;
+    openSheet('<h3>Remove “' + esc(p.name) + '”?</h3><p class="muted small">This only removes it from this phone, along with its saved passcode and offline copy. Your Google Sheet and its data are not touched. You can add it back with the URL and passcode.</p>' +
+      '<button class="btn danger" data-act="removego">Remove from this phone</button><button class="btn alt" data-act="closesheet">Cancel</button>');
+  },
+  removego: function () {
+    if (W.pending > 0) { toast('Wait for saving to finish.'); return; }
+    var id = activeId(), ps = loadProfiles().filter(function (p) { return p.id !== id; });
+    saveProfiles(ps); ['fb_cache_', 'fb_meals_', 'fb_hidden_'].forEach(function (k) { lsDel(k + id); });
+    lsSet('fb_active', ps.length ? ps[0].id : ''); resetState(); closeSheet();
+    if (ps.length) loadCache(ps[0].id);
+    render(); if (cfg()) loadData();
+  },
 
   import: function () { if (needOnline()) $('#f-file').click(); },
 
@@ -723,10 +817,11 @@ document.addEventListener('change', function (e) {
 });
 
 // ───────── start ─────────
+migrateLegacy();
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 }
-window.__fb = { W: W, S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
+window.__fb = { loadProfiles: loadProfiles, activeProfile: activeProfile, W: W, S: S, allBills: allBills, api: api, esc: esc, validUrl: validUrl, render: render, loadData: loadData, spendTable: spendTable, monthlyAvgByCat: monthlyAvgByCat, handleFiles: handleFiles, A: A };
 render();
 if (cfg()) loadData();
 })();

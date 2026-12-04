@@ -78,3 +78,4 @@ label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
 .cd{min-height:50px;border-radius:8px;border:0;background:var(--bg);padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px}
 .cd.off{background:none}.cd.past{opacity:.45}.cd .dn{font-size:13px}.cd .da{font-size:10px;font-weight:700}
 .cd.has{background:#e3edff;color:#134cb5}.cd.today{outline:2px solid var(--accent)}
+.top .title{border:0;background:none;font-size:18px;font-weight:700;padding:4px 0;max-width:62vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}

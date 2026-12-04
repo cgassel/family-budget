@@ -8,12 +8,14 @@ var DAY = 86400000;
 // Never treated as bills: income, transfers, cash, and everyday spending.
 var NON_BILL = {
   'Paychecks': 1, 'Deposits': 1, 'Interest & Rewards': 1, 'Cash Withdrawals': 1, 'Transfers / Payments': 1,
-  'Groceries': 1, 'Dining & Restaurants': 1, 'Gas & Fuel': 1, 'General Merchandise': 1
+  'Groceries': 1, 'Dining & Restaurants': 1, 'Gas & Fuel': 1, 'General Merchandise': 1,
+  'Revenue & Sales': 1, 'Owner Draws / Distributions': 1, 'Meals': 1
 };
 // Categories where one charge a month is a strong "bill" signal.
 var BILL_CATS = {
   'Utilities': 1, 'Insurance': 1, 'Phone': 1, 'Housing / Mortgage': 1, 'Subscriptions & Streaming': 1,
-  'Loans': 1, 'Recreation & Fitness': 1, 'Entertainment': 1
+  'Loans': 1, 'Recreation & Fitness': 1, 'Entertainment': 1,
+  'Rent': 1, 'Software & Subscriptions': 1, 'Phone & Internet': 1, 'Loan Payments': 1
 };
 // Restaurants the bank filed under these categories get counted as eating out.
 var OTHER_CATS = { 'Other': 1, 'Other Expenses': 1 };
